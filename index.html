@@ -30,6 +30,8 @@
   #live .row { display: flex; gap: 10px; width: min(520px, 100%); }
   #live .btn { flex: 1; }
   #liveMsg { color: #e2e8f0; font-size: 14px; text-align: center; }
+  #status.error { color: #991b1b; }
+  .retry { margin-left: 6px; padding: 4px 12px; border-radius: 8px; border: 1px solid #991b1b; background: #fff; color: #991b1b; font: inherit; cursor: pointer; }
   input[type=file] { display: none; }
   #status { font-size: 13px; color: var(--muted); }
   .legend { display: flex; gap: 14px; flex-wrap: wrap; margin: 12px 2px; font-size: 13px; color: var(--muted); }
@@ -70,8 +72,8 @@
       <input id="customPrice" type="number" step="0.01" min="0.3" max="50" placeholder="…or type the station's price, e.g. 2.22">
     </div>
     <div class="buttons">
-      <button type="button" class="btn disabled" id="cameraBtn">📷 Take photo</button>
-      <label class="btn ghost disabled" id="drop" for="files">⬆️ Upload pump photos <small>(or drop them here)</small></label>
+      <button type="button" class="btn" id="cameraBtn">📷 Take photo</button>
+      <label class="btn ghost" id="drop" for="files">⬆️ Upload pump photos <small>(or drop them here)</small></label>
     </div>
     <input id="camera" type="file" accept="image/*" capture="environment">
     <input id="files" type="file" accept="image/*" multiple>
@@ -96,7 +98,7 @@
 </div>
 <footer>Round-4 digit detector · reading rules: amount = litres × price on a real price, at least 8 L, no answer when two screens add up.</footer>
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
-<script src="reader.js"></script>
-<script src="app.js"></script>
+<script src="reader.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

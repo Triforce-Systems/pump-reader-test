@@ -17,13 +17,57 @@ const NAMES = { '2.18': '91', '2.33': '95', '1.79': 'Diesel' };
 const $ = (id) => document.getElementById(id);
 let session = null;
 
+let modelReady = null;   // resolves when the model can read photos
+
 async function loadModel() {
   ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+  // One thread: GitHub Pages can't enable the cross-origin isolation that
+  // threads need, and some phones fail to start otherwise.
+  ort.env.wasm.numThreads = 1;
   const t0 = performance.now();
-  session = await ort.InferenceSession.create(MODEL_URL, { executionProviders: ['wasm'] });
-  $('status').textContent = `Model ready (${Math.round(performance.now() - t0)} ms to load). Choose the fuel price, then take or upload photos.`;
-  $('drop').classList.remove('disabled');
-  $('cameraBtn').classList.remove('disabled');
+  const status = $('status');
+  status.className = '';
+  // Download with progress: 11 MB takes a while on mobile data.
+  const res = await fetch(MODEL_URL);
+  if (!res.ok) throw new Error(`the model did not download (HTTP ${res.status})`);
+  const total = Number(res.headers.get('content-length')) || 10830241;
+  const chunks = [];
+  let got = 0;
+  if (res.body && res.body.getReader) {
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      got += value.length;
+      status.textContent = `Downloading the model… ${Math.min(99, Math.round((got / total) * 100))}% (about 11 MB, once)`;
+    }
+  } else {
+    chunks.push(new Uint8Array(await res.arrayBuffer()));
+  }
+  const bytes = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+  let at = 0;
+  for (const c of chunks) { bytes.set(c, at); at += c.length; }
+  status.textContent = 'Starting the model…';
+  session = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] });
+  status.textContent = `Model ready (${(Math.round(performance.now() - t0) / 1000).toFixed(1)} s to load). Choose the fuel price, then take or upload photos.`;
+}
+
+function startModel() {
+  modelReady = loadModel().catch((e) => {
+    const status = $('status');
+    status.className = 'error';
+    status.innerHTML = '';
+    status.append(`The model could not start on this device: ${e && e.message ? e.message : e}. `);
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'retry';
+    retry.textContent = 'Retry';
+    retry.onclick = startModel;
+    status.append(retry);
+    throw e;
+  });
+  return modelReady;
 }
 
 // As the app does: the photo upright, shrunk to 1280 px on its long side.
@@ -163,10 +207,14 @@ const fmt = (v) => Number(v).toFixed(2);
 async function readOne(file) {
   const card = document.createElement('div');
   card.className = 'card';
-  card.innerHTML = `<div class="pic"></div><div class="info"><div class="name"></div><span class="badge wait">Reading…</span></div>`;
+  card.innerHTML = `<div class="pic"></div><div class="info"><div class="name"></div><span class="badge wait">${session ? 'Reading…' : 'Waiting for the model…'}</span></div>`;
   card.querySelector('.name').textContent = file.name;
   $('results').prepend(card);
   try {
+    if (!session) {
+      await modelReady;
+      card.querySelector('.badge').textContent = 'Reading…';
+    }
     const photo = await loadPhoto(file);
     const r = await readPhoto(photo);
     const roles = {};
@@ -202,7 +250,6 @@ async function readOne(file) {
 }
 
 async function readAll(files) {
-  if (!session) return;
   for (const f of files) await readOne(f);
 }
 
@@ -261,5 +308,5 @@ window.addEventListener('DOMContentLoaded', () => {
   ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.style.opacity = 0.7; }));
   ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.style.opacity = 1; }));
   drop.addEventListener('drop', (e) => readAll([...e.dataTransfer.files].filter((f) => f.type.startsWith('image/'))));
-  loadModel().catch((e) => { $('status').textContent = 'Could not load the model: ' + e.message; });
+  startModel().catch(() => {});
 });
