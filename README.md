@@ -1,0 +1,28 @@
+# Pump reader test
+
+Try the on-phone pump reader before it goes into the Sendepad Petrol app.
+
+**Open:** https://triforce-systems.github.io/pump-reader-test/
+
+1. Choose the fuel price (or type the station's price).
+2. Upload one or more pump photos.
+3. Each photo shows the digits it found (green = amount, blue = litres,
+   orange = price) and either **✅ Trusted** with the reading, or
+   **❌ Not trusted** with the reason. Not trusted means the app would ask
+   the AI, as it does today.
+
+Everything runs in your browser: photos are not uploaded anywhere.
+
+## What it does
+
+- A digit detector (YOLO11n, round 4, trained on ~15,000 production pump
+  photos) finds each 7-segment digit; it runs here with ONNX Runtime Web.
+- `reader.js` groups the digits into rows and accepts a reading only when
+  **amount = litres × price** on a real price (the station's price when you
+  choose one), litres are at least 8 L, and the photo doesn't show two
+  screens that both add up. Close-ups get a second try, shrunk.
+- On 3,209 photos from stations the model never saw, with the station's
+  price: it reads 86.8% of photos itself, 99.4% of those correctly.
+
+`reader.js` is a line-for-line port of the Python rules used to train and
+test the model, checked to give identical results on 3,512 photos.

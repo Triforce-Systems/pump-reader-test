@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Pump reader test</title>
+<style>
+  :root { --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: #f8fafc; }
+  header { padding: 16px 20px; background: #0f5132; color: #fff; }
+  header h1 { margin: 0; font-size: 19px; }
+  header p { margin: 4px 0 0; opacity: .85; font-size: 13px; }
+  main { max-width: 980px; margin: 0 auto; padding: 16px; }
+  .controls { display: grid; gap: 12px; grid-template-columns: 1fr; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; }
+  select, #customPrice { width: 100%; padding: 9px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: #fff; }
+  #customPrice { margin-top: 6px; }
+  .btn { display: block; text-align: center; padding: 16px; border-radius: 10px; font-weight: 600; cursor: pointer; background: #0f5132; color: #fff; }
+  .btn small { font-weight: 400; opacity: .8; }
+  .btn.disabled { opacity: .45; pointer-events: none; }
+  input[type=file] { display: none; }
+  #status { font-size: 13px; color: var(--muted); }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; margin: 12px 2px; font-size: 13px; color: var(--muted); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+  .summary { margin: 4px 2px 12px; font-weight: 600; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 12px; margin-bottom: 14px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); overflow: hidden; }
+  .pic canvas { width: 100%; display: block; background: #0f172a; }
+  .info { padding: 14px 16px; }
+  .name { font-size: 12px; color: var(--muted); word-break: break-all; }
+  .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-weight: 700; font-size: 13px; margin: 8px 0; }
+  .ok { background: #dcfce7; color: #166534; }
+  .no { background: #fee2e2; color: #991b1b; }
+  .wait { background: #f1f5f9; color: var(--muted); }
+  .nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 6px 0 10px; }
+  .num { border: 1px solid var(--line); border-radius: 10px; padding: 8px; }
+  .num b { display: block; font-size: 20px; }
+  .num span { font-size: 12px; color: var(--muted); }
+  .why { color: #991b1b; font-size: 14px; margin: 6px 0 10px; }
+  .why.hint { color: #9a3412; }
+  .ok-text { color: #0f5132; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td { border-top: 1px solid var(--line); padding: 5px 4px; font-variant-numeric: tabular-nums; }
+  .meta { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  footer { max-width: 980px; margin: 0 auto 24px; padding: 0 16px; font-size: 12px; color: var(--muted); }
+  @media (max-width: 680px) { .card { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pump reader test</h1>
+  <p>What the on-phone model reads from a pump photo, and whether the app would trust it. Runs on this device: photos are not uploaded anywhere.</p>
+</header>
+<main>
+  <div class="controls">
+    <div>
+      <label for="price">Fuel price the app knows (the driver's fuel at this station). With one price chosen, a reading needs no price row.</label>
+      <select id="price"></select>
+      <input id="customPrice" type="number" step="0.01" min="0.3" max="50" placeholder="…or type the station's price, e.g. 2.22">
+    </div>
+    <label class="btn disabled" id="drop" for="files">⬆️ Upload pump photos <small>(or drop them here)</small></label>
+    <input id="files" type="file" accept="image/*" multiple>
+    <div id="status">Loading the model (about 11 MB, once)…</div>
+  </div>
+  <div class="legend">
+    <span><i class="dot" style="background:#16a34a"></i>Amount</span>
+    <span><i class="dot" style="background:#2563eb"></i>Litres</span>
+    <span><i class="dot" style="background:#ea580c"></i>Price</span>
+    <span><i class="dot" style="background:#94a3b8"></i>Other digits</span>
+  </div>
+  <div class="summary" id="summary"></div>
+  <div id="results"></div>
+</main>
+<footer>Round-4 digit detector · reading rules: amount = litres × price on a real price, at least 8 L, no answer when two screens add up.</footer>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+<script src="reader.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

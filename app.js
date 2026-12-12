@@ -1,0 +1,217 @@
+// Pump reader, in the browser: the round-4 digit detector (ONNX) runs on
+// this device, then reader.js applies the app's rules. Photos never leave
+// the device.
+'use strict';
+
+const MODEL_URL = 'model/pump_digits_r4.onnx';
+const IN_W = 736, IN_H = 1280;          // the model's input, portrait
+const CONF = 0.25, NMS_IOU = 0.7, MAX_DET = 300;
+const MIN_LITERS = 8;
+const RETRY_SCALES = [0.6, 0.45];       // close-ups are read again, shrunk
+const RETRY_MIN_CONF = 0.4;             // ...and trusted only when sure
+const TOO_CLOSE = 0.12;                 // digits this tall: a close-up
+// Real pump prices seen in production orders (SAR / litre).
+const PRICES = [1.79, 1.80, 1.82, 2.18, 2.19, 2.20, 2.21, 2.22, 2.23, 2.24, 2.33];
+const NAMES = { '2.18': '91', '2.33': '95', '1.79': 'Diesel' };
+
+const $ = (id) => document.getElementById(id);
+let session = null;
+
+async function loadModel() {
+  ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+  const t0 = performance.now();
+  session = await ort.InferenceSession.create(MODEL_URL, { executionProviders: ['wasm'] });
+  $('status').textContent = `Model ready (${Math.round(performance.now() - t0)} ms to load). Choose the fuel price, then upload photos.`;
+  $('drop').classList.remove('disabled');
+}
+
+// As the app does: the photo upright, shrunk to 1280 px on its long side.
+async function loadPhoto(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const s = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c;
+}
+
+// Digit boxes in photo coordinates. [scale] < 1 reads the photo shrunk
+// inside a grey frame of its own size (a close-up's digits come back to the
+// size the model knows).
+async function detect(photo, scale = 1) {
+  const W = photo.width, H = photo.height;
+  // Letterbox into the model's input, grey (114) around, as in training.
+  const r = Math.min(IN_W / W, IN_H / H) * scale;
+  const w = Math.round(W * r), h = Math.round(H * r);
+  const dx = (IN_W - w) / 2, dy = (IN_H - h) / 2;
+  const c = document.createElement('canvas');
+  c.width = IN_W; c.height = IN_H;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgb(114,114,114)';
+  g.fillRect(0, 0, IN_W, IN_H);
+  g.drawImage(photo, Math.round(dx - 0.1), Math.round(dy - 0.1), w, h);
+  const px = g.getImageData(0, 0, IN_W, IN_H).data;
+  const n = IN_W * IN_H;
+  const input = new Float32Array(3 * n);
+  for (let i = 0; i < n; i++) {
+    input[i] = px[i * 4] / 255;
+    input[n + i] = px[i * 4 + 1] / 255;
+    input[2 * n + i] = px[i * 4 + 2] / 255;
+  }
+  const out = await session.run({ images: new ort.Tensor('float32', input, [1, 3, IN_H, IN_W]) });
+  const o = out.output0.data;               // [1, 14, A]: cx, cy, w, h, 10 scores
+  const A = out.output0.dims[2];
+  const cand = [];
+  for (let a = 0; a < A; a++) {
+    let best = 0, cls = -1;
+    for (let k = 0; k < 10; k++) {
+      const s = o[(4 + k) * A + a];
+      if (s > best) { best = s; cls = k; }
+    }
+    if (best < CONF) continue;
+    const cx = o[a], cy = o[A + a], bw = o[2 * A + a], bh = o[3 * A + a];
+    const ox = Math.round(dx - 0.1), oy = Math.round(dy - 0.1);
+    cand.push([(cx - bw / 2 - ox) / r, (cy - bh / 2 - oy) / r, (cx + bw / 2 - ox) / r, (cy + bh / 2 - oy) / r, cls, best]);
+  }
+  // Non-maximum suppression, per digit, as the model's exporter does.
+  cand.sort((p, q) => q[5] - p[5]);
+  const keep = [];
+  const iou = (a, b) => {
+    const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]));
+    const iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+    const inter = ix * iy;
+    return inter / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter);
+  };
+  for (const d of cand) {
+    if (keep.length >= MAX_DET) break;
+    if (keep.every((k) => k[4] !== d[4] || iou(k, d) <= NMS_IOU)) keep.push(d);
+  }
+  return keep;
+}
+
+function chosenPrices() {
+  const typed = parseFloat($('customPrice').value);
+  if (typed >= 0.3 && typed <= 50) return { prices: [Math.round(typed * 1000) / 1000], label: typed.toFixed(2) };
+  const v = $('price').value;
+  return v === 'any' ? { prices: PRICES, label: '' } : { prices: [parseFloat(v)], label: v };
+}
+
+async function readPhoto(photo) {
+  const { prices, label } = chosenPrices();
+  const t0 = performance.now();
+  let rows = PumpReader.groupRows(await detect(photo));
+  const plain = PumpReader.readDisplay(rows, { prices });
+  let reading = PumpReader.readDisplay(rows, { prices, rejectAmbiguous: true });
+  const twoScreens = plain !== null && reading === null;
+  let small = null;
+  if (reading && reading.liters < MIN_LITERS) { small = reading; reading = null; }
+  const hs = rows.filter((r) => r.dets.length >= 3).flatMap((r) => r.dets.map((d) => d[3] - d[1])).sort((a, b) => a - b);
+  const digitShare = hs.length ? hs[Math.floor(hs.length / 2)] / photo.height : 0;
+  let zoomed = null;
+  if (!reading && !twoScreens) {
+    for (const sc of RETRY_SCALES) {
+      const rows2 = PumpReader.groupRows(await detect(photo, sc));
+      const r2 = PumpReader.readDisplay(rows2, { prices, rejectAmbiguous: true, minLiters: MIN_LITERS });
+      if (r2 && r2.rows.filter((i) => i >= 0).every((i) => rows2[i].minConf >= RETRY_MIN_CONF)) {
+        rows = rows2; reading = r2; small = null; zoomed = sc;
+        break;
+      }
+    }
+  }
+  const ms = Math.round(performance.now() - t0);
+  let why = '';
+  if (!reading) {
+    if (twoScreens) why = 'Two different readings add up (two pump screens in the photo?), so the photo doesn\'t say which is the driver\'s.';
+    else if (small) why = `The rows add up (${small.amount} = ${small.liters} L × ${small.price}) but under ${MIN_LITERS} L: likely a dropped digit.`;
+    else if (!rows.length) why = 'No digits found.';
+    else why = `No rows add up (amount = litres × price ${label ? 'at ' + label : 'at a real price'}).`;
+    why += ' The app would ask the AI.';
+  }
+  const hint = !reading && digitShare > TOO_CLOSE
+    ? `Too close: the digits are ${Math.round(digitShare * 100)}% of the photo's height (usually about 6%). Step back so the whole screen is inside the frame.`
+    : '';
+  return { rows, reading, why, hint, zoomed, ms };
+}
+
+const COLORS = { amount: '#16a34a', liters: '#2563eb', price: '#ea580c' };
+const ROLE_NAMES = { amount: 'Amount', liters: 'Litres', price: 'Price', ignored: 'Ignored (too few digits to be a number)' };
+
+function draw(photo, rows, roles) {
+  const c = document.createElement('canvas');
+  const s = Math.min(1, 900 / Math.max(photo.width, photo.height));
+  c.width = Math.round(photo.width * s); c.height = Math.round(photo.height * s);
+  const g = c.getContext('2d');
+  g.drawImage(photo, 0, 0, c.width, c.height);
+  g.font = `bold ${Math.max(12, Math.round(c.width / 40))}px system-ui, sans-serif`;
+  rows.forEach((row, i) => {
+    const lone = row.dets.length < 3 && !(i in roles);
+    const color = lone ? '#cbd5e1' : (COLORS[roles[i]] || '#94a3b8');
+    g.strokeStyle = color; g.fillStyle = color;
+    g.lineWidth = lone ? 1 : Math.max(2, c.width / 300);
+    for (const d of row.dets) {
+      g.strokeRect(d[0] * s, d[1] * s, (d[2] - d[0]) * s, (d[3] - d[1]) * s);
+      if (!lone) g.fillText(String(d[4]), d[0] * s, Math.max(12, d[1] * s - 4));
+    }
+  });
+  return c;
+}
+
+let done = 0, trusted = 0;
+const fmt = (v) => Number(v).toFixed(2);
+
+async function readOne(file) {
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.innerHTML = `<div class="pic"></div><div class="info"><div class="name"></div><span class="badge wait">Reading…</span></div>`;
+  card.querySelector('.name').textContent = file.name;
+  $('results').prepend(card);
+  try {
+    const photo = await loadPhoto(file);
+    const r = await readPhoto(photo);
+    const roles = {};
+    if (r.reading) r.reading.rows.forEach((i, k) => { if (i >= 0) roles[i] = ['amount', 'liters', 'price'][k]; });
+    card.querySelector('.pic').appendChild(draw(photo, r.rows, roles));
+    const rowsHtml = r.rows.map((row, i) => {
+      const role = roles[i] || (row.dets.length < 3 ? 'ignored' : '');
+      return `<tr><td><i class="dot" style="background:${COLORS[role] || (role === 'ignored' ? '#cbd5e1' : '#94a3b8')}"></i>${ROLE_NAMES[role] || 'Other'}</td><td><b>${row.text}</b></td><td>lowest confidence ${row.minConf.toFixed(2)}</td></tr>`;
+    }).join('');
+    const rd = r.reading;
+    card.querySelector('.info').innerHTML = `
+      <div class="name"></div>
+      ${rd
+        ? `<span class="badge ok">✅ Trusted: amount = litres × price</span>
+           <div class="nums">
+             <div class="num"><span>Amount</span><b>${fmt(rd.amount)}</b><span>SAR</span></div>
+             <div class="num"><span>Litres</span><b>${fmt(rd.liters)}</b><span>L</span></div>
+             <div class="num"><span>Price</span><b>${fmt(rd.price)}</b><span>${rd.rows[2] === -1 ? 'from the app (not on screen)' : 'SAR/L'}</span></div>
+           </div>`
+        : `<span class="badge no">❌ Not trusted</span><div class="why">${r.why}</div>`}
+      ${r.zoomed ? `<div class="meta ok-text">🔍 Read on a second try, with the photo shrunk to ${Math.round(r.zoomed * 100)}% (a close-up).</div>` : ''}
+      ${r.hint ? `<div class="why hint">📏 ${r.hint}</div>` : ''}
+      <table>${rowsHtml || '<tr><td>No digits found</td></tr>'}</table>
+      <div class="meta">${r.ms} ms on this device</div>`;
+    card.querySelector('.name').textContent = file.name;
+    done++; if (rd) trusted++;
+    $('summary').textContent = `${done} photo${done > 1 ? 's' : ''}: ${trusted} trusted (read on the phone), ${done - trusted} would go to the AI`;
+  } catch (e) {
+    const b = card.querySelector('.badge');
+    b.className = 'badge no';
+    b.textContent = 'Error: ' + e.message;
+  }
+}
+
+async function readAll(files) {
+  if (!session) return;
+  for (const f of files) await readOne(f);
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  $('price').innerHTML = '<option value="any">Any real pump price (looser than the app)</option>' +
+    PRICES.map((p) => `<option value="${p}">${p.toFixed(2)} SAR/L${NAMES[p.toFixed(2)] ? ' (' + NAMES[p.toFixed(2)] + ')' : ''}</option>`).join('');
+  $('files').onchange = (e) => { readAll([...e.target.files]); e.target.value = ''; };
+  const drop = $('drop');
+  ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.style.opacity = 0.7; }));
+  ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.style.opacity = 1; }));
+  drop.addEventListener('drop', (e) => readAll([...e.dataTransfer.files].filter((f) => f.type.startsWith('image/'))));
+  loadModel().catch((e) => { $('status').textContent = 'Could not load the model: ' + e.message; });
+});
