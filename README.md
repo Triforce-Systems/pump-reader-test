@@ -5,8 +5,8 @@ Try the on-phone pump reader before it goes into the Sendepad Petrol app.
 **Open:** https://triforce-systems.github.io/pump-reader-test/
 
 1. Choose the fuel price (or type the station's price).
-2. Tap **📷 Take photo** (a phone opens its camera; a computer shows the
-   webcam), or **Upload pump photos** to pick one or more.
+2. Tap **Upload pump photos** and pick one or more real pump photos (not
+   photos of a screen: those don't read).
 3. Each photo shows the digits it found (green = amount, blue = litres,
    orange = price) and either **✅ Trusted** with the reading, or
    **❌ Not trusted** with the reason. Not trusted means the app would ask
