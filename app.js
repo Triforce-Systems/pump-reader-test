@@ -21,8 +21,9 @@ async function loadModel() {
   ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
   const t0 = performance.now();
   session = await ort.InferenceSession.create(MODEL_URL, { executionProviders: ['wasm'] });
-  $('status').textContent = `Model ready (${Math.round(performance.now() - t0)} ms to load). Choose the fuel price, then upload photos.`;
+  $('status').textContent = `Model ready (${Math.round(performance.now() - t0)} ms to load). Choose the fuel price, then take or upload photos.`;
   $('drop').classList.remove('disabled');
+  $('cameraBtn').classList.remove('disabled');
 }
 
 // As the app does: the photo upright, shrunk to 1280 px on its long side.
@@ -130,7 +131,7 @@ async function readPhoto(photo) {
   const hint = !reading && digitShare > TOO_CLOSE
     ? `Too close: the digits are ${Math.round(digitShare * 100)}% of the photo's height (usually about 6%). Step back so the whole screen is inside the frame.`
     : '';
-  return { rows, reading, why, hint, zoomed, ms };
+  return { rows, reading, why, hint, zoomed, ms, single: prices.length === 1 };
 }
 
 const COLORS = { amount: '#16a34a', liters: '#2563eb', price: '#ea580c' };
@@ -183,7 +184,7 @@ async function readOne(file) {
            <div class="nums">
              <div class="num"><span>Amount</span><b>${fmt(rd.amount)}</b><span>SAR</span></div>
              <div class="num"><span>Litres</span><b>${fmt(rd.liters)}</b><span>L</span></div>
-             <div class="num"><span>Price</span><b>${fmt(rd.price)}</b><span>${rd.rows[2] === -1 ? 'from the app (not on screen)' : 'SAR/L'}</span></div>
+             <div class="num"><span>Price</span><b>${fmt(rd.price)}</b><span>${rd.rows[2] !== -1 ? 'SAR/L' : r.single ? 'from the app (not on screen)' : 'a real price (not on screen)'}</span></div>
            </div>`
         : `<span class="badge no">❌ Not trusted</span><div class="why">${r.why}</div>`}
       ${r.zoomed ? `<div class="meta ok-text">🔍 Read on a second try, with the photo shrunk to ${Math.round(r.zoomed * 100)}% (a close-up).</div>` : ''}
@@ -205,7 +206,54 @@ async function readAll(files) {
   for (const f of files) await readOne(f);
 }
 
+// The camera. A phone opens its own camera app (full-quality photo); a
+// computer shows the webcam live, with a capture button.
+const isPhone = () => matchMedia('(pointer: coarse)').matches;
+let stream = null;
+
+async function openLiveCamera() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    $('camera').click();
+    return;
+  }
+  $('live').classList.add('open');
+  $('liveMsg').textContent = 'Starting the camera…';
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: false,
+    });
+    $('liveVideo').srcObject = stream;
+    $('liveMsg').textContent = 'Fit the whole pump screen in the picture, then capture.';
+  } catch (e) {
+    $('liveMsg').textContent = 'The camera could not start (' + (e.name || e.message) + '). Allow camera access for this page, or upload a photo instead.';
+  }
+}
+
+function closeLiveCamera() {
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = null;
+  $('liveVideo').srcObject = null;
+  $('live').classList.remove('open');
+}
+
+async function captureLive() {
+  const v = $('liveVideo');
+  if (!stream || !v.videoWidth) return;
+  const c = document.createElement('canvas');
+  c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);
+  const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.92));
+  closeLiveCamera();
+  const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  readAll([new File([blob], `camera ${stamp}.jpg`, { type: 'image/jpeg' })]);
+}
+
 window.addEventListener('DOMContentLoaded', () => {
+  $('cameraBtn').onclick = () => (isPhone() ? $('camera').click() : openLiveCamera());
+  $('camera').onchange = (e) => { readAll([...e.target.files]); e.target.value = ''; };
+  $('liveShot').onclick = captureLive;
+  $('liveClose').onclick = closeLiveCamera;
   $('price').innerHTML = '<option value="any">Any real pump price (looser than the app)</option>' +
     PRICES.map((p) => `<option value="${p}">${p.toFixed(2)} SAR/L${NAMES[p.toFixed(2)] ? ' (' + NAMES[p.toFixed(2)] + ')' : ''}</option>`).join('');
   $('files').onchange = (e) => { readAll([...e.target.files]); e.target.value = ''; };
