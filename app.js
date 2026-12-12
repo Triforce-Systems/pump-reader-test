@@ -107,12 +107,14 @@ async function detect(photo, scale = 1) {
   const o = out.output0.data;               // [1, 14, A]: cx, cy, w, h, 10 scores
   const A = out.output0.dims[2];
   const cand = [];
+  let strongest = 0;                         // for the diagnostic line
   for (let a = 0; a < A; a++) {
     let best = 0, cls = -1;
     for (let k = 0; k < 10; k++) {
       const s = o[(4 + k) * A + a];
       if (s > best) { best = s; cls = k; }
     }
+    if (best > strongest) strongest = best;
     if (best < CONF) continue;
     const cx = o[a], cy = o[A + a], bw = o[2 * A + a], bh = o[3 * A + a];
     const ox = Math.round(dx - 0.1), oy = Math.round(dy - 0.1);
@@ -131,6 +133,7 @@ async function detect(photo, scale = 1) {
     if (keep.length >= MAX_DET) break;
     if (keep.every((k) => k[4] !== d[4] || iou(k, d) <= NMS_IOU)) keep.push(d);
   }
+  keep.strongest = strongest;
   return keep;
 }
 
@@ -144,7 +147,9 @@ function chosenPrices() {
 async function readPhoto(photo) {
   const { prices, label } = chosenPrices();
   const t0 = performance.now();
-  let rows = PumpReader.groupRows(await detect(photo));
+  const first = await detect(photo);
+  const strongest = first.strongest;
+  let rows = PumpReader.groupRows(first);
   const plain = PumpReader.readDisplay(rows, { prices });
   let reading = PumpReader.readDisplay(rows, { prices, rejectAmbiguous: true });
   const twoScreens = plain !== null && reading === null;
@@ -175,7 +180,7 @@ async function readPhoto(photo) {
   const hint = !reading && digitShare > TOO_CLOSE
     ? `Too close: the digits are ${Math.round(digitShare * 100)}% of the photo's height (usually about 6%). Step back so the whole screen is inside the frame.`
     : '';
-  return { rows, reading, why, hint, zoomed, ms, single: prices.length === 1 };
+  return { rows, reading, why, hint, zoomed, ms, single: prices.length === 1, strongest, size: `${photo.width}×${photo.height}` };
 }
 
 const COLORS = { amount: '#16a34a', liters: '#2563eb', price: '#ea580c' };
@@ -238,7 +243,7 @@ async function readOne(file) {
       ${r.zoomed ? `<div class="meta ok-text">🔍 Read on a second try, with the photo shrunk to ${Math.round(r.zoomed * 100)}% (a close-up).</div>` : ''}
       ${r.hint ? `<div class="why hint">📏 ${r.hint}</div>` : ''}
       <table>${rowsHtml || '<tr><td>No digits found</td></tr>'}</table>
-      <div class="meta">${r.ms} ms on this device</div>`;
+      <div class="meta">${r.ms} ms on this device · photo read at ${r.size} · strongest digit ${r.strongest.toFixed(2)}</div>`;
     card.querySelector('.name').textContent = file.name;
     done++; if (rd) trusted++;
     $('summary').textContent = `${done} photo${done > 1 ? 's' : ''}: ${trusted} trusted (read on the phone), ${done - trusted} would go to the AI`;
