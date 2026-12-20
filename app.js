@@ -1,9 +1,12 @@
-// Pump reader, in the browser: the round-4 digit detector (ONNX) runs on
-// this device, then reader.js applies the app's rules. Photos never leave
-// the device.
+// Pump reader, in the browser: a digit detector (ONNX) runs on this device,
+// then reader.js applies the app's rules. Photos never leave the device.
 'use strict';
 
-const MODEL_URL = 'model/pump_digits_r4.onnx';
+// The models on offer; each downloads (about 11 MB) only when chosen.
+const MODELS = [
+  { key: 'r4', label: 'Round 4', url: 'model/pump_digits_r4.onnx', size: 10830241 },
+  { key: 'r5', label: 'Round 5 (newest)', url: 'model/pump_digits_r5.onnx', size: 10830080 },
+];
 const IN_W = 736, IN_H = 1280;          // the model's input, portrait
 const CONF = 0.25, NMS_IOU = 0.7, MAX_DET = 300;
 const MIN_LITERS = 8;
@@ -15,11 +18,12 @@ const PRICES = [1.79, 1.80, 1.82, 2.18, 2.19, 2.20, 2.21, 2.22, 2.23, 2.24, 2.33
 const NAMES = { '2.18': '91', '2.33': '95', '1.79': 'Diesel' };
 
 const $ = (id) => document.getElementById(id);
-let session = null;
+const sessions = {};     // model key -> ready ONNX session
+const loading = {};      // model key -> promise of its session
+const modelOf = (key) => MODELS.find((m) => m.key === key) || MODELS[0];
 
-let modelReady = null;   // resolves when the model can read photos
-
-async function loadModel() {
+async function loadModel(key) {
+  const m = modelOf(key);
   ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
   // One thread: GitHub Pages can't enable the cross-origin isolation that
   // threads need, and some phones fail to start otherwise.
@@ -28,9 +32,9 @@ async function loadModel() {
   const status = $('status');
   status.className = '';
   // Download with progress: 11 MB takes a while on mobile data.
-  const res = await fetch(MODEL_URL);
+  const res = await fetch(m.url);
   if (!res.ok) throw new Error(`the model did not download (HTTP ${res.status})`);
-  const total = Number(res.headers.get('content-length')) || 10830241;
+  const total = Number(res.headers.get('content-length')) || m.size;
   const chunks = [];
   let got = 0;
   if (res.body && res.body.getReader) {
@@ -40,7 +44,7 @@ async function loadModel() {
       if (done) break;
       chunks.push(value);
       got += value.length;
-      status.textContent = `Downloading the model… ${Math.min(99, Math.round((got / total) * 100))}% (about 11 MB, once)`;
+      status.textContent = `Downloading ${m.label}… ${Math.min(99, Math.round((got / total) * 100))}% (about 11 MB, once)`;
     }
   } else {
     chunks.push(new Uint8Array(await res.arrayBuffer()));
@@ -48,26 +52,32 @@ async function loadModel() {
   const bytes = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
   let at = 0;
   for (const c of chunks) { bytes.set(c, at); at += c.length; }
-  status.textContent = 'Starting the model…';
-  session = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] });
-  status.textContent = `Model ready (${(Math.round(performance.now() - t0) / 1000).toFixed(1)} s to load). Choose the fuel price, then take or upload photos.`;
+  status.textContent = `Starting ${m.label}…`;
+  sessions[key] = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] });
+  status.textContent = `${m.label} ready (${(Math.round(performance.now() - t0) / 1000).toFixed(1)} s to load). Choose the fuel price, then take or upload photos.`;
+  return sessions[key];
 }
 
-function startModel() {
-  modelReady = loadModel().catch((e) => {
-    const status = $('status');
-    status.className = 'error';
-    status.innerHTML = '';
-    status.append(`The model could not start on this device: ${e && e.message ? e.message : e}. `);
-    const retry = document.createElement('button');
-    retry.type = 'button';
-    retry.className = 'retry';
-    retry.textContent = 'Retry';
-    retry.onclick = startModel;
-    status.append(retry);
-    throw e;
-  });
-  return modelReady;
+// The session for [key], loading it once; a failed load can be retried.
+function ensureModel(key) {
+  if (sessions[key]) return Promise.resolve(sessions[key]);
+  if (!loading[key]) {
+    loading[key] = loadModel(key).catch((e) => {
+      delete loading[key];
+      const status = $('status');
+      status.className = 'error';
+      status.innerHTML = '';
+      status.append(`${modelOf(key).label} could not start on this device: ${e && e.message ? e.message : e}. `);
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'retry';
+      retry.textContent = 'Retry';
+      retry.onclick = () => ensureModel(key).catch(() => {});
+      status.append(retry);
+      throw e;
+    });
+  }
+  return loading[key];
 }
 
 // As the app does: the photo upright, shrunk to 1280 px on its long side.
@@ -83,7 +93,7 @@ async function loadPhoto(file) {
 // Digit boxes in photo coordinates. [scale] < 1 reads the photo shrunk
 // inside a grey frame of its own size (a close-up's digits come back to the
 // size the model knows).
-async function detect(photo, scale = 1) {
+async function detect(session, photo, scale = 1) {
   const W = photo.width, H = photo.height;
   // Letterbox into the model's input, grey (114) around, as in training.
   const r = Math.min(IN_W / W, IN_H / H) * scale;
@@ -144,10 +154,10 @@ function chosenPrices() {
   return v === 'any' ? { prices: PRICES, label: '' } : { prices: [parseFloat(v)], label: v };
 }
 
-async function readPhoto(photo) {
+async function readPhoto(photo, session) {
   const { prices, label } = chosenPrices();
   const t0 = performance.now();
-  const first = await detect(photo);
+  const first = await detect(session, photo);
   const strongest = first.strongest;
   let rows = PumpReader.groupRows(first);
   const plain = PumpReader.readDisplay(rows, { prices });
@@ -160,7 +170,7 @@ async function readPhoto(photo) {
   let zoomed = null;
   if (!reading && !twoScreens) {
     for (const sc of RETRY_SCALES) {
-      const rows2 = PumpReader.groupRows(await detect(photo, sc));
+      const rows2 = PumpReader.groupRows(await detect(session, photo, sc));
       const r2 = PumpReader.readDisplay(rows2, { prices, rejectAmbiguous: true, minLiters: MIN_LITERS });
       if (r2 && r2.rows.filter((i) => i >= 0).every((i) => rows2[i].minConf >= RETRY_MIN_CONF)) {
         rows = rows2; reading = r2; small = null; zoomed = sc;
@@ -212,16 +222,15 @@ const fmt = (v) => Number(v).toFixed(2);
 async function readOne(file) {
   const card = document.createElement('div');
   card.className = 'card';
-  card.innerHTML = `<div class="pic"></div><div class="info"><div class="name"></div><span class="badge wait">${session ? 'Reading…' : 'Waiting for the model…'}</span></div>`;
+  const key = $('model').value;
+  card.innerHTML = `<div class="pic"></div><div class="info"><div class="name"></div><span class="badge wait">${sessions[key] ? 'Reading…' : 'Waiting for the model…'}</span></div>`;
   card.querySelector('.name').textContent = file.name;
   $('results').prepend(card);
   try {
-    if (!session) {
-      await modelReady;
-      card.querySelector('.badge').textContent = 'Reading…';
-    }
+    const session = await ensureModel(key);
+    card.querySelector('.badge').textContent = 'Reading…';
     const photo = await loadPhoto(file);
-    const r = await readPhoto(photo);
+    const r = await readPhoto(photo, session);
     const roles = {};
     if (r.reading) r.reading.rows.forEach((i, k) => { if (i >= 0) roles[i] = ['amount', 'liters', 'price'][k]; });
     card.querySelector('.pic').appendChild(draw(photo, r.rows, roles));
@@ -243,7 +252,7 @@ async function readOne(file) {
       ${r.zoomed ? `<div class="meta ok-text">🔍 Read on a second try, with the photo shrunk to ${Math.round(r.zoomed * 100)}% (a close-up).</div>` : ''}
       ${r.hint ? `<div class="why hint">📏 ${r.hint}</div>` : ''}
       <table>${rowsHtml || '<tr><td>No digits found</td></tr>'}</table>
-      <div class="meta">${r.ms} ms on this device · photo read at ${r.size} · strongest digit ${r.strongest.toFixed(2)}</div>`;
+      <div class="meta">${modelOf(key).label} · ${r.ms} ms on this device · photo read at ${r.size} · strongest digit ${r.strongest.toFixed(2)}</div>`;
     card.querySelector('.name').textContent = file.name;
     done++; if (rd) trusted++;
     $('summary').textContent = `${done} photo${done > 1 ? 's' : ''}: ${trusted} trusted (read on the phone), ${done - trusted} would go to the AI`;
@@ -313,5 +322,7 @@ window.addEventListener('DOMContentLoaded', () => {
   ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.style.opacity = 0.7; }));
   ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.style.opacity = 1; }));
   drop.addEventListener('drop', (e) => readAll([...e.dataTransfer.files].filter((f) => f.type.startsWith('image/'))));
-  startModel().catch(() => {});
+  $('model').innerHTML = MODELS.map((m) => `<option value="${m.key}">${m.label}</option>`).join('');
+  $('model').onchange = () => ensureModel($('model').value).catch(() => {});
+  ensureModel($('model').value).catch(() => {});
 });

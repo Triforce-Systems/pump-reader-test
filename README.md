@@ -4,7 +4,8 @@ Try the on-phone pump reader before it goes into the Sendepad Petrol app.
 
 **Open:** https://triforce-systems.github.io/pump-reader-test/
 
-1. Choose the fuel price (or type the station's price).
+1. Choose the model (Round 4, or Round 5, the newest) and the fuel price
+   (or type the station's price). Each model downloads once, when chosen.
 2. Tap **📷 Take photo** (a phone opens its camera; a computer shows the
    webcam), or **Upload pump photos** to pick one or more. Use real pumps:
    photos of a computer screen don't read.
