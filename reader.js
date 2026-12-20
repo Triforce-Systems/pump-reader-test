@@ -99,6 +99,12 @@
     return (liters - 0.005) * price - 0.006 <= amount && amount <= (liters + 0.01) * price + 0.006;
   }
 
+  // consistent() with two hundredths of a litre either way: for spotting a
+  // second pump screen whose digits the model read a little off.
+  function nearlyConsistent(amount, liters, price) {
+    return (liters - 0.025) * price - 0.006 <= amount && amount <= (liters + 0.03) * price + 0.006;
+  }
+
   // Python's tuple comparison for the scores used below.
   function cmp(a, b) {
     for (let i = 0; i < a.length; i++) {
@@ -142,19 +148,20 @@
           if (il === ia || dl !== 2 || a <= 0 || l < Math.max(minLiters, 0.01)) continue;
           if (chosen.rows.slice(0, 2).includes(ia) || chosen.rows.slice(0, 2).includes(il)) continue;
           if (Math.abs(a - chosen.amount) < 0.006 && Math.abs(l - chosen.liters) < 0.006) continue;
-          if (consistent(a, l, chosen.price)) return null;
+          if (nearlyConsistent(a, l, chosen.price)) return null;
         }
       }
     }
     if (best === null && P) {
       // Two rows are enough when the price is known (Wayne and Gilbarco
-      // pumps show it on a separate small screen, or none). With only a list
-      // of real prices, the amount must be the upper row.
+      // pumps show it on a separate small screen, or none). The amount must
+      // be the upper row: swapped, a price row read as the amount can add up
+      // with a dropped-digit litres row (21.80 = 10.00 x 2.18).
       const pairs = [];
       for (const [ia, a, da] of cands) {
         for (const [il, l, dl] of cands) {
           if (il === ia || dl !== 2 || a <= 0 || l < Math.max(minLiters, 0.01)) continue;
-          if (P.length > 1 && ia > il) continue;
+          if (ia > il) continue;
           const fits = P.filter((p) => consistent(a, l, p));
           if (fits.length) {
             let p = fits[0];
@@ -171,6 +178,15 @@
             const disjoint = !other.rows.slice(0, 2).some((i) => chosen.rows.slice(0, 2).includes(i));
             const same = Math.abs(other.amount - chosen.amount) < 0.006 && Math.abs(other.liters - chosen.liters) < 0.006;
             if (disjoint && !same) return null;
+          }
+          // A second screen read a little off is still a second screen.
+          for (const [ia, a] of cands) {
+            for (const [il, l, dl] of cands) {
+              if (il === ia || dl !== 2 || a <= 0 || l < Math.max(minLiters, 0.01) || ia > il) continue;
+              if (chosen.rows.slice(0, 2).includes(ia) || chosen.rows.slice(0, 2).includes(il)) continue;
+              if (Math.abs(a - chosen.amount) < 0.006 && Math.abs(l - chosen.liters) < 0.006) continue;
+              if (nearlyConsistent(a, l, chosen.price)) return null;
+            }
           }
         }
         best = pairs[0];
